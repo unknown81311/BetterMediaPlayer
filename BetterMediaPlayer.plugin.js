@@ -1052,19 +1052,21 @@ module.exports = class BetterMediaPlayer {
       ret.type = type || ret.type;
     });
 
-    Patcher.before(toolbarModule, toolbarKey, (that, [props]) => {      
-      if (props?.windowKey?.startsWith("DISCORD_PIP_")) {
-        // props.short = false;
-        props.title = React.createElement("div", {
-          title: titleClasses.title,
-          children: [
-            React.createElement(Text, {
-              children: decodeBase64(props.windowKey.replace("DISCORD_PIP_", "")).split("?")[0].split("/").at(-1)
-            })
-          ]
-        });
-      }
-    });
+    if (typeof toolbarModule?.[toolbarKey] === "function") {
+      Patcher.before(toolbarModule, toolbarKey, (that, [props]) => {
+        if (props?.windowKey?.startsWith("DISCORD_PIP_")) {
+          // props.short = false;
+          props.title = React.createElement("div", {
+            title: titleClasses.title,
+            children: [
+              React.createElement(Text, {
+                children: decodeBase64(props.windowKey.replace("DISCORD_PIP_", "")).split("?")[0].split("/").at(-1)
+              })
+            ]
+          });
+        }
+      });
+    }
 
     DOM.addStyle(".BMP_active svg { color: var(--brand-500) }");
   };
