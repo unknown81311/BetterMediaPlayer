@@ -35,8 +35,6 @@ const [
   MediaControls,
   controlClasses,
   iconClasses,
-  titleClasses,
-  TextBase,
   _Button
 ] = Webpack.getBulk(
   { filter: m => m._ && m.debounce },
@@ -61,18 +59,10 @@ const [
   { filter: Webpack.Filters.byPrototypeKeys("renderControls", "renderVideo") },
   { filter: Webpack.Filters.byKeys("controlIcon", "videoButton") },
   { filter: Webpack.Filters.byKeys("controlIcon", "popoutOpen") },
-  { filter: Webpack.Filters.byKeys("guildIcon", "title", "button") },
-  { filter: ((m) => (exports, module) => m(Webpack.modules[module.id]))(Webpack.Filters.byStrings("data-text-variant")), searchExports: true },
   { filter: (m) => typeof m === "function" && typeof m.Link === "function", searchExports: true }
 );
 
 const Button = _Button || BdApi.Components.Button;
-
-const Text = TextBase?.render ? TextBase : Object.values(TextBase)[0];
-
-const [toolbarModule, toolbarKey] = Webpack.getWithKey(Webpack.Filters.byStrings(".PlatformTypes.WINDOWS", "leading:"), {
-  target: Webpack.getBySource(".shortBar]:", ".WINDOWS&&")
-});
 
 const { isOpen: originalIsOpen } = InviteModalStore;
 const { minimize: originalMinimize, focus: originalFocus } = native;
@@ -600,7 +590,7 @@ function generateTitle(error) {
   return message.slice(0, message.length - 1);
 };
 
-function PictureInPicture({ src, windowKey }) {
+function PictureInPicture({ src, windowKey, fileName }) {
   /** @type {React.RefObject<HTMLVideoElement>} */
   const videoRef = React.useRef(null);
   const [ state, setState ] = React.useState(0);
@@ -611,11 +601,26 @@ function PictureInPicture({ src, windowKey }) {
     const video = videoRef.current;
     if (!video) return;
 
-    const style = document.createElement("style");
+    const style = video.ownerDocument.createElement("style");
     style.innerText = `#wrapper {
       width: 100%;
       height: 100%;
-    } 
+      display: grid;
+      grid-template-rows: auto minmax(0, 1fr);
+    }
+    #bmp-pip-title {
+      min-width: 0;
+      margin: 0;
+      padding: 4px 8px;
+      background: var(--background-primary, #202225);
+      color: var(--text-normal, #fff);
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 16px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
     #wrapper:hover #controls, .show-controls #controls {
       transform: translateX(-50%);
       opacity: 1;
@@ -672,7 +677,7 @@ function PictureInPicture({ src, windowKey }) {
       align-items: center;
       flex: 0 0 auto;
     }`;
-    Window.document.head.appendChild(style);
+    video.ownerDocument.head.appendChild(style);
 
     function play() { setState(0); };
     function pause() { setState(1); };
@@ -686,6 +691,7 @@ function PictureInPicture({ src, windowKey }) {
     video.addEventListener("ended", ended);
 
     return () => {
+      style.remove();
       video.removeEventListener("play", play);
       video.removeEventListener("pause", pause);
       video.removeEventListener("ended", ended);
@@ -715,6 +721,11 @@ function PictureInPicture({ src, windowKey }) {
     className: shouldShowControls ? "show-controls" : "",
     onContextMenu: () => showControls(!shouldShowControls),
     children: [
+      React.createElement("h1", {
+        id: "bmp-pip-title",
+        title: fileName,
+        children: fileName
+      }),
       React.createElement("video", {
         id: "video",
         src,
@@ -825,8 +836,29 @@ function PictureInPicture({ src, windowKey }) {
   });
 };
 
+function getPiPFileName(src) {
+  let url;
+  try {
+    url = new URL(src);
+  }
+  catch {
+    return "Picture in Picture";
+  }
+  if (!["https:", "http:", "file:"].includes(url.protocol)) return "Picture in Picture";
+
+  const name = url.pathname.split("/").at(-1);
+  if (!name) return "Picture in Picture";
+
+  try {
+    return decodeURIComponent(name);
+  }
+  catch {
+    return name;
+  }
+}
+
 function Popout({ src, windowKey }) {
-  const fileName = React.useMemo(() => src.split("?")[0].split("/").at(-1), [ src ]);
+  const fileName = getPiPFileName(src);
 
   React.useInsertionEffect(() => {
     /** @type {Window} */
@@ -846,6 +878,7 @@ function Popout({ src, windowKey }) {
     title: `${fileName} - Discord`,
     children: React.createElement(ErrorBoundary, {
       windowKey,
+      fileName,
       src: src
     })
   });
@@ -855,9 +888,83 @@ const encodeBase64 = (str) => {
   return btoa(new TextEncoder().encode(str).reduce((data, byte) => data + String.fromCharCode(byte), ""));
 };
 
-const decodeBase64 = (str) => {
-  return new TextDecoder().decode(Uint8Array.from(atob(str), (m) => m.codePointAt(0)));
-};
+function openPiPWindow(windowKey, src) {
+  dispatcher.dispatch({
+    type: "POPOUT_WINDOW_OPEN",
+    key: windowKey,
+    render: () => React.createElement(Popout, { windowKey, src }),
+    features: { popout: true }
+  });
+}
+
+function installAttachmentPiPButtons() {
+  const playerSelector = '[data-testid="discord-web-video-player-container"]';
+  const videoSelector = 'video[data-testid="discord-web-video-player-video"]';
+  const fullscreenSelector = '[data-testid="discord-web-video-player-fullscreen-btn"]';
+  const speedSelector = '[data-testid="discord-web-video-player-playback-speed-btn"]';
+  const buttonClass = "bmp-attachment-pip";
+
+  function addButton(player) {
+    const fullscreen = player.querySelector(fullscreenSelector);
+    const anchor = fullscreen ?? player.querySelector(speedSelector);
+    const existing = player.querySelector("." + buttonClass);
+    if (!anchor || !player.querySelector(videoSelector)) {
+      existing?.remove();
+      return;
+    }
+    if (existing) {
+      if (fullscreen && existing.nextElementSibling !== anchor) anchor.before(existing);
+      if (!fullscreen && existing.previousElementSibling !== anchor) anchor.after(existing);
+      return;
+    }
+
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = buttonClass;
+    button.textContent = "PiP";
+    button.title = "BetterMediaPlayer picture-in-picture";
+    button.setAttribute("aria-label", button.title);
+    button.addEventListener("keydown", event => {
+      if (event.key === " " || event.key === "Enter") event.stopPropagation();
+    });
+    button.addEventListener("click", event => {
+      event.stopPropagation();
+      const video = player.querySelector(videoSelector);
+      const src = video?.currentSrc || video?.src;
+      if (!src) return;
+
+      const windowKey = `DISCORD_PIP_${encodeBase64(src)}`;
+      if (PopoutWindowStore.getWindowOpen(windowKey)) PopoutWindowStore.unmountWindow(windowKey);
+      else openPiPWindow(windowKey, src);
+    });
+    if (fullscreen) anchor.before(button);
+    else anchor.after(button);
+  }
+
+  const root = document.getElementById("app-mount") ?? document.body;
+  const observer = new MutationObserver(records => {
+    const players = new Set();
+    for (const { target, addedNodes } of records) {
+      const player = target.closest?.(playerSelector);
+      if (player) players.add(player);
+      for (const node of addedNodes) {
+        if (node.nodeType !== Node.ELEMENT_NODE) continue;
+        if (node.matches(playerSelector)) players.add(node);
+        for (const child of node.querySelectorAll(playerSelector)) players.add(child);
+      }
+    }
+    for (const player of players) {
+      if (player.isConnected) addButton(player);
+    }
+  });
+
+  observer.observe(root, { childList: true, subtree: true });
+  root.querySelectorAll(playerSelector).forEach(addButton);
+  return () => {
+    observer.disconnect();
+    root.querySelectorAll("." + buttonClass).forEach(button => button.remove());
+  };
+}
 
 function LoopButton({ mediaRef }) {
   const [ active, setActive ] = React.useState(() => mediaRef?.current?.loop || false);
@@ -878,7 +985,8 @@ function LoopButton({ mediaRef }) {
 
 function PIPButton({ mediaRef }) {
   const [ active, setActive ] = React.useState(() => {
-    return PopoutWindowStore.getWindowOpen(`DISCORD_PIP_${encodeBase64(mediaRef?.current?.src)}`);
+    const src = mediaRef?.current?.src;
+    return Boolean(src && PopoutWindowStore.getWindowOpen(`DISCORD_PIP_${encodeBase64(src)}`));
   });
 
   // button__201d5 lookBlank__201d5 colorBrand__201d5 grow__201d5
@@ -889,22 +997,16 @@ function PIPButton({ mediaRef }) {
     className: active && "BMP_active",
     innerClassName: iconClasses.lineHeightReset,
     onClick: () => {
-      const windowKey = `DISCORD_PIP_${encodeBase64(mediaRef.current.src)}`;
+      const src = mediaRef.current?.src;
+      if (!src) return;
+      const windowKey = `DISCORD_PIP_${encodeBase64(src)}`;
 
-      if (active) {
+      if (PopoutWindowStore.getWindowOpen(windowKey)) {
         setActive(false);
         return PopoutWindowStore.unmountWindow(windowKey);
       }
 
-      dispatcher.dispatch({
-        type: "POPOUT_WINDOW_OPEN",
-        key: windowKey,
-        render: () => React.createElement(Popout, {
-          windowKey,
-          src: mediaRef.current.src
-        }),
-        features: {popout: true}
-      });
+      openPiPWindow(windowKey, src);
       // Listener to remove the active class
       function listener() {
         if (PopoutWindowStore.getWindowOpen(windowKey)) return;
@@ -1052,25 +1154,25 @@ module.exports = class BetterMediaPlayer {
       ret.type = type || ret.type;
     });
 
-    if (typeof toolbarModule?.[toolbarKey] === "function") {
-      Patcher.before(toolbarModule, toolbarKey, (that, [props]) => {
-        if (props?.windowKey?.startsWith("DISCORD_PIP_")) {
-          // props.short = false;
-          props.title = React.createElement("div", {
-            title: titleClasses.title,
-            children: [
-              React.createElement(Text, {
-                children: decodeBase64(props.windowKey.replace("DISCORD_PIP_", "")).split("?")[0].split("/").at(-1)
-              })
-            ]
-          });
-        }
-      });
-    }
-
-    DOM.addStyle(".BMP_active svg { color: var(--brand-500) }");
+    DOM.addStyle(`
+      .BMP_active svg { color: var(--brand-500); }
+      .bmp-attachment-pip {
+        flex: 0 0 auto;
+        border: 0;
+        border-radius: 4px;
+        padding: 4px 5px;
+        background: transparent;
+        color: #fff;
+        font: 600 12px/16px sans-serif;
+        cursor: pointer;
+      }
+      .bmp-attachment-pip:hover { background: rgb(255 255 255 / 15%); }
+      .bmp-attachment-pip:focus-visible { outline: 2px solid currentColor; }
+    `);
+    this.removeAttachmentPiPButtons = installAttachmentPiPButtons();
   };
   stop() {
+    this.removeAttachmentPiPButtons?.();
     Patcher.unpatchAll();
 
     DOM.removeStyle();
