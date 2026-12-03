@@ -590,7 +590,7 @@ function generateTitle(error) {
   return message.slice(0, message.length - 1);
 };
 
-function PictureInPicture({ src, windowKey, fileName }) {
+function PictureInPicture({ src, windowKey, fileName, sourceVideo, startTime }) {
   /** @type {React.RefObject<HTMLVideoElement>} */
   const videoRef = React.useRef(null);
   const [ state, setState ] = React.useState(0);
@@ -698,6 +698,13 @@ function PictureInPicture({ src, windowKey, fileName }) {
     };
   }, [ ]);
 
+  React.useLayoutEffect(() => {
+    function pauseSource() { sourceVideo.pause(); }
+    sourceVideo.addEventListener("play", pauseSource);
+    pauseSource();
+    return () => sourceVideo.removeEventListener("play", pauseSource);
+  }, [ sourceVideo ]);
+
   const [ volume, setVolume ] = useVolume();
   const [ muted, setMuted ] = useMuted();
   React.useLayoutEffect(() => {
@@ -744,6 +751,11 @@ function PictureInPicture({ src, windowKey, fileName }) {
           durationBar.current.setGrabber(
             event.currentTarget.currentTime / event.currentTarget.duration
           );
+        },
+        onLoadedMetadata: ({currentTarget: video}) => {
+          if (Number.isFinite(startTime) && startTime > 0 && startTime < video.duration) {
+            video.currentTime = startTime;
+          }
         },
         onLoadedData: (event) => setDuration(event.currentTarget.duration)
       }),
@@ -857,7 +869,7 @@ function getPiPFileName(src) {
   }
 }
 
-function Popout({ src, windowKey }) {
+function Popout({ src, windowKey, sourceVideo, startTime }) {
   const fileName = getPiPFileName(src);
 
   React.useInsertionEffect(() => {
@@ -879,6 +891,8 @@ function Popout({ src, windowKey }) {
     children: React.createElement(ErrorBoundary, {
       windowKey,
       fileName,
+      sourceVideo,
+      startTime,
       src: src
     })
   });
@@ -888,13 +902,15 @@ const encodeBase64 = (str) => {
   return btoa(new TextEncoder().encode(str).reduce((data, byte) => data + String.fromCharCode(byte), ""));
 };
 
-function openPiPWindow(windowKey, src) {
+function openPiPWindow(windowKey, src, sourceVideo) {
+  const startTime = sourceVideo.currentTime;
   dispatcher.dispatch({
     type: "POPOUT_WINDOW_OPEN",
     key: windowKey,
-    render: () => React.createElement(Popout, { windowKey, src }),
+    render: () => React.createElement(Popout, { windowKey, src, sourceVideo, startTime }),
     features: { popout: true }
   });
+  sourceVideo.pause();
 }
 
 function installAttachmentPiPButtons() {
@@ -935,7 +951,7 @@ function installAttachmentPiPButtons() {
 
       const windowKey = `DISCORD_PIP_${encodeBase64(src)}`;
       if (PopoutWindowStore.getWindowOpen(windowKey)) PopoutWindowStore.unmountWindow(windowKey);
-      else openPiPWindow(windowKey, src);
+      else openPiPWindow(windowKey, src, video);
     });
     if (fullscreen) anchor.before(button);
     else anchor.after(button);
@@ -997,7 +1013,8 @@ function PIPButton({ mediaRef }) {
     className: active && "BMP_active",
     innerClassName: iconClasses.lineHeightReset,
     onClick: () => {
-      const src = mediaRef.current?.src;
+      const video = mediaRef.current;
+      const src = video?.src;
       if (!src) return;
       const windowKey = `DISCORD_PIP_${encodeBase64(src)}`;
 
@@ -1006,7 +1023,7 @@ function PIPButton({ mediaRef }) {
         return PopoutWindowStore.unmountWindow(windowKey);
       }
 
-      openPiPWindow(windowKey, src);
+      openPiPWindow(windowKey, src, video);
       // Listener to remove the active class
       function listener() {
         if (PopoutWindowStore.getWindowOpen(windowKey)) return;
